@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#090b14">
+<title>Hand Effects — Gesture Camera</title>
+<style>
+:root{color-scheme:dark;--bg:#090b14;--panel:#141827;--muted:#9ca8bd;--accent:#8b7cff;--line:#293149}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 50% -20%,#25234a 0,#090b14 48%);font-family:Inter,system-ui,Arial,sans-serif;color:#f7f8ff;min-height:100vh}
+main{width:min(100%,760px);margin:auto;padding:22px 16px 40px}.top{text-align:center;margin:8px 0 20px}.eyebrow{color:#a99fff;font-size:11px;letter-spacing:3px;font-weight:800}.top h1{font-size:clamp(30px,8vw,48px);margin:7px 0 5px;letter-spacing:-1.8px}.top p{color:var(--muted);margin:0;font-size:14px}
+.stage{position:relative;overflow:hidden;border:1px solid #343b58;border-radius:22px;background:#05060b;aspect-ratio:4/3;box-shadow:0 18px 60px #0008}
+video,canvas{position:absolute;width:100%;height:100%;inset:0;object-fit:cover;transform:scaleX(-1)}canvas{z-index:2}
+.placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:25px;color:#aab2c6;z-index:3;background:linear-gradient(145deg,#17182a,#080a12)}
+.placeholder strong{display:block;color:#fff;font-size:18px;margin-bottom:8px}.placeholder .cam{font-size:42px;margin-bottom:12px}
+.status{display:flex;align-items:center;gap:8px;margin:13px 2px;color:#aeb8cb;font-size:12px}.dot{width:8px;height:8px;border-radius:50%;background:#667085}.dot.live{background:#39d98a;box-shadow:0 0 12px #39d98a}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+button{border:1px solid var(--line);background:#191f31;color:#fff;border-radius:14px;padding:14px 12px;font-weight:700;font-size:14px;cursor:pointer}
+button.primary{background:linear-gradient(135deg,#7668ff,#a05cff);border:0}button:disabled{opacity:.5;cursor:not-allowed}
+.panel{margin-top:16px;background:#111625;border:1px solid var(--line);border-radius:18px;padding:16px}.panel h2{font-size:14px;margin:0 0 12px}.gestures{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.gesture{background:#1a2031;border:1px solid #293149;border-radius:12px;padding:11px}.gesture b{display:block;font-size:13px}.gesture span{font-size:11px;color:var(--muted)}.gesture.active{border-color:#9b8cff;background:#292344;box-shadow:0 0 18px #8b7cff22}
+.note{font-size:12px;line-height:1.6;color:var(--muted);margin:12px 2px 0}.error{color:#ff9b9b}.footer{text-align:center;color:#69748a;font-size:11px;margin-top:20px}
+@media(min-width:600px){main{padding-top:32px}.controls{grid-template-columns:1.2fr 1fr 1fr}}
+</style>
+</head>
+<body>
+<main>
+  <header class="top"><div class="eyebrow">REAL-TIME COMPUTER VISION</div><h1>HAND EFFECTS</h1><p>Ubah gestur tangan menjadi efek visual interaktif.</p></header>
+  <section class="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="fx"></canvas>
+    <div class="placeholder" id="placeholder"><div><div class="cam">✋</div><strong>Kamera belum aktif</strong><span>Tekan Mulai Kamera untuk memulai Hand Effects.</span></div></div>
+  </section>
+  <div class="status"><i class="dot" id="dot"></i><span id="status">Belum terhubung</span></div>
+  <div class="controls">
+    <button class="primary" id="start">▶ Mulai Kamera</button>
+    <button id="switch" disabled>⇄ Ganti Kamera</button>
+    <button id="stop" disabled>■ Matikan Kamera</button>
+  </div>
+  <section class="panel">
+    <h2>GESTURE GUIDE</h2>
+    <div class="gestures">
+      <div class="gesture" id="g-love"><b>🫰 Finger Heart</b><span>Hujan hati</span></div>
+      <div class="gesture" id="g-two"><b>♡ Love 2 tangan</b><span>Hati besar</span></div>
+      <div class="gesture" id="g-rain"><b>👎 Jempol bawah</b><span>Hujan + petir</span></div>
+      <div class="gesture" id="g-disco"><b>🤘 Metal</b><span>Disco + laser</span></div>
+    </div>
+    <p class="note" id="hint">Izinkan akses kamera saat Chrome memintanya. Untuk keamanan browser, website harus dibuka melalui HTTPS atau localhost.</p>
+  </section>
+  <div class="footer">HAND EFFECTS · WEB EDITION</div>
+</main>
+<script type="module">
+import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+const video=document.querySelector("#video"), canvas=document.querySelector("#fx"), ctx=canvas.getContext("2d");
+const statusEl=document.querySelector("#status"), dot=document.querySelector("#dot"), placeholder=document.querySelector("#placeholder");
+const startBtn=document.querySelector("#start"), stopBtn=document.querySelector("#stop"), switchBtn=document.querySelector("#switch");
+const gestureEls={love:document.querySelector("#g-love"),two:document.querySelector("#g-two"),rain:document.querySelector("#g-rain"),disco:document.querySelector("#g-disco")};
+let stream=null, landmarker=null, running=false, facing="user", raf=0, lastVideoTime=-1, lastSeen={rain:0,disco:0}, particles=[], drops=[], bolt=null, boltAt=0, discoPower=0;
+const TIPS=[4,8,12,16,20], PIPS=[2,6,10,14,18];
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const handSize=l=>dist(l[0],l[9])+1e-6;
+function fingersUp(l){return [dist(l[4],l[17])>dist(l[3],l[17]),...TIPS.slice(1).map((t,i)=>dist(l[t],l[0])>dist(l[PIPS[i+1]],l[0]))]}
+function thumbDown(l,u){let s=handSize(l);return !u.slice(1).some(Boolean)&&l[4].y>l[3].y&&l[3].y>l[2].y&&l[4].y>l[5].y+.35*s&&Math.abs(l[4].y-l[2].y)>Math.abs(l[4].x-l[2].x)&&dist(l[4],l[8])>.5*s}
+function fingerHeart(l,u){return dist(l[4],l[8])<.45*handSize(l)&&!u[2]&&!u[3]&&!u[4]}
+function rock(u){return u[1]&&u[4]&&!u[2]&&!u[3]}
+function twoHeart(h){if(h.length<2)return null;let a=h[0],b=h[1],s=(handSize(a)+handSize(b))/2;if(dist(a[4],b[4])<.8*s&&dist(a[8],b[8])<.8*s)return {x:(a[4].x+b[4].x+a[8].x+b[8].x)/4,y:(a[4].y+b[4].y+a[8].y+b[8].y)/4};return null}
+function resize(){const r=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(r.width*dpr);canvas.height=Math.round(r.height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0)}
+new ResizeObserver(resize).observe(canvas);
+function heart(x,y,s,color){ctx.save();ctx.translate(x,y);ctx.scale(s/32,s/32);ctx.beginPath();ctx.moveTo(0,11);ctx.bezierCurveTo(-34,-9,-17,-29,0,-13);ctx.bezierCurveTo(17,-29,34,-9,0,11);ctx.fillStyle=color;ctx.fill();ctx.strokeStyle="#f7dfff";ctx.lineWidth=1.5;ctx.stroke();ctx.restore()}
+function spawnHearts(x,y,n=2){for(let i=0;i<n&&particles.length<100;i++)particles.push({x:x+(Math.random()-.5)*75,y:y+(Math.random()-.5)*55,vx:(Math.random()-.5)*2,vy:-1.5-Math.random()*2,s:9+Math.random()*13,life:45+Math.random()*25,c:["#ffc0e4","#d7baff","#ff9fc8","#b9d8ff"][Math.floor(Math.random()*4)]})}
+function drawHeartEffects(points,w,h){for(const p of points)spawnHearts(p.x*w,p.y*h,p.n);particles=particles.filter(p=>p.life-->0);for(const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy-=.015;heart(p.x,p.y,p.s*Math.min(1,p.life/15),p.c)}}
+function drawRain(active,w,h,now){if(active){for(let i=0;i<9;i++)drops.push({x:Math.random()*w,y:-10,s:5+Math.random()*8,l:10+Math.random()*15});if(now-boltAt>1.1+Math.random()*1.5){bolt={x:Math.random()*w*.8+w*.1,y:0};boltAt=now}}
+drops=drops.filter(d=>d.y<h+20);ctx.strokeStyle="#b7dcff";ctx.lineWidth=1.5;for(const d of drops){ctx.beginPath();ctx.moveTo(d.x,d.y);ctx.lineTo(d.x-3,d.y+d.l);ctx.stroke();d.x-=1.5;d.y+=d.s}
+if(bolt&&now-boltAt<.25){ctx.strokeStyle="#fff";ctx.lineWidth=4;ctx.shadowBlur=18;ctx.shadowColor="#8acaff";ctx.beginPath();let x=bolt.x,y=bolt.y;ctx.moveTo(x,y);for(let i=0;i<7;i++){x+=(Math.random()-.5)*w*.12;y+=h/8;ctx.lineTo(x,y)}ctx.stroke();ctx.shadowBlur=0}}
+function drawDisco(active,w,h,now){discoPower+=( (active?1:0)-discoPower)*.12;if(discoPower<.02)return;ctx.save();ctx.globalAlpha=.55*discoPower;for(let i=0;i<7;i++){let x=(i+.5)*w/7,angle=Math.sin(now*2+i)*.6;ctx.fillStyle=`hsl(${(now*100+i*48)%360} 100% 60%)`;ctx.beginPath();ctx.moveTo(x-5,0);ctx.lineTo(x+5,0);ctx.lineTo(x+Math.tan(angle)*h+65,h);ctx.lineTo(x+Math.tan(angle)*h-65,h);ctx.fill()}ctx.globalAlpha=.9*discoPower;ctx.lineWidth=2;for(let i=0;i<3;i++){ctx.strokeStyle=`hsl(${(now*150+i*90)%360} 100% 70%)`;ctx.beginPath();ctx.moveTo(i*w/2,0);ctx.lineTo(w/2+Math.sin(now*2+i)*w,h);ctx.stroke()}for(let i=0;i<20;i++){ctx.fillStyle="#fff";ctx.fillRect(Math.random()*w,Math.random()*h,2,2)}ctx.restore()}
+function setActive(a){for(const [k,el] of Object.entries(gestureEls))el.classList.toggle("active",!!a[k])}
+async function initModel(){if(landmarker)return;statusEl.textContent="Memuat model deteksi tangan…";const vision=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");landmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",delegate:"GPU"},runningMode:"VIDEO",numHands:2,minHandDetectionConfidence:.5,minHandPresenceConfidence:.5,minTrackingConfidence:.5});}
+async function startCamera(){try{startBtn.disabled=true;await initModel();stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:facing,width:{ideal:1280},height:{ideal:720}}});video.srcObject=stream;await video.play();running=true;placeholder.hidden=true;stopBtn.disabled=false;switchBtn.disabled=false;dot.classList.add("live");statusEl.textContent="Kamera aktif · arahkan tangan ke kamera";resize();loop()}catch(e){statusEl.textContent="Gagal: "+(e.message||e);statusEl.classList.add("error");startBtn.disabled=false;}}
+function stopCamera(){running=false;cancelAnimationFrame(raf);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;ctx.clearRect(0,0,canvas.width,canvas.height);placeholder.hidden=false;dot.classList.remove("live");statusEl.textContent="Kamera dimatikan";startBtn.disabled=false;stopBtn.disabled=true;switchBtn.disabled=true;setActive({})}
+async function switchCamera(){facing=facing==="user"?"environment":"user";stopCamera();await startCamera()}
+function loop(){if(!running)return;const w=canvas.clientWidth,h=canvas.clientHeight,now=performance.now()/1000;ctx.clearRect(0,0,w,h);let active={love:false,two:false,rain:false,disco:false},heartPts=[],bigPts=[];
+if(video.readyState>=2&&video.currentTime!==lastVideoTime){lastVideoTime=video.currentTime;const result=landmarker.detectForVideo(video,performance.now());const hands=(result.landmarks||[]);const normalized=hands.map(x=>x);const center=twoHeart(normalized);
+for(const l of hands){const up=fingersUp(l);if(center){active.two=true;heartPts.push({...center,n:4});bigPts.push(center)}else if(fingerHeart(l,up)){active.love=true;const p={x:(l[4].x+l[8].x)/2,y:(l[4].y+l[8].y)/2};heartPts.push({...p,n:2});bigPts.push(p)}else if(thumbDown(l,up))active.rain=true;else if(rock(up))active.disco=true}
+if(active.rain)lastSeen.rain=now;if(active.disco)lastSeen.disco=now;
+}
+const rainOn=active.rain||now-lastSeen.rain<.1,discoOn=active.disco||now-lastSeen.disco<.1;
+drawRain(rainOn,w,h,now);drawDisco(discoOn,w,h,now);drawHeartEffects(heartPts,w,h);
+for(const p of bigPts){let pulse=1+.12*Math.sin(now*9);heart(p.x*w,p.y*h-55,32*pulse,"#d9b8ff")}
+setActive({...active,rain:rainOn,disco:discoOn});raf=requestAnimationFrame(loop)}
+startBtn.addEventListener("click",startCamera);stopBtn.addEventListener("click",stopCamera);switchBtn.addEventListener("click",switchCamera);
+if(!navigator.mediaDevices?.getUserMedia){statusEl.textContent="Browser tidak mendukung akses kamera. Gunakan Chrome terbaru melalui HTTPS."}
+</script>
+</body>
+</html>
