@@ -21,7 +21,7 @@ button{border:1px solid var(--line);background:#191f31;color:#fff;border-radius:
 button.primary{background:linear-gradient(135deg,#7668ff,#a05cff);border:0}button:disabled{opacity:.5;cursor:not-allowed}
 .panel{margin-top:16px;background:#111625;border:1px solid var(--line);border-radius:18px;padding:16px}.panel h2{font-size:14px;margin:0 0 12px}.gestures{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.gesture{background:#1a2031;border:1px solid #293149;border-radius:12px;padding:11px}.gesture b{display:block;font-size:13px}.gesture span{font-size:11px;color:var(--muted)}.gesture.active{border-color:#9b8cff;background:#292344;box-shadow:0 0 18px #8b7cff22}
 .note{font-size:12px;line-height:1.6;color:var(--muted);margin:12px 2px 0}.error{color:#ff9b9b}.footer{text-align:center;color:#69748a;font-size:11px;margin-top:20px}
-@media(min-width:600px){main{padding-top:32px}.controls{grid-template-columns:1.2fr 1fr 1fr}}
+@media(min-width:600px){main{padding-top:32px}.controls{grid-template-columns:1.2fr 1fr 1fr auto}}
 </style>
 </head>
 <body>
@@ -37,7 +37,9 @@ button.primary{background:linear-gradient(135deg,#7668ff,#a05cff);border:0}butto
     <button class="primary" id="start">▶ Mulai Kamera</button>
     <button id="switch" disabled>⇄ Ganti Kamera</button>
     <button id="stop" disabled>■ Matikan Kamera</button>
+    <button id="mute">🔊 Musik</button>
   </div>
+  <audio id="bgm" src="assets/bgm.mp3" loop preload="auto"></audio>
   <section class="panel">
     <h2>GESTURE GUIDE</h2>
     <div class="gestures">
@@ -55,9 +57,9 @@ import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@m
 
 const video=document.querySelector("#video"), canvas=document.querySelector("#fx"), ctx=canvas.getContext("2d");
 const stage=document.querySelector("#stage"), statusEl=document.querySelector("#status"), dot=document.querySelector("#dot"), placeholder=document.querySelector("#placeholder");
-const startBtn=document.querySelector("#start"), stopBtn=document.querySelector("#stop"), switchBtn=document.querySelector("#switch");
+const startBtn=document.querySelector("#start"), stopBtn=document.querySelector("#stop"), switchBtn=document.querySelector("#switch"), muteBtn=document.querySelector("#mute"), bgm=document.querySelector("#bgm");
 const gestureEls={love:document.querySelector("#g-love"),two:document.querySelector("#g-two"),rain:document.querySelector("#g-rain"),disco:document.querySelector("#g-disco")};
-let stream=null, landmarker=null, running=false, facing="user", raf=0, lastVideoTime=-1, lastDetectTs=0, lastSeen={rain:0,disco:0}, particles=[], drops=[], bolt=null, boltAt=0, discoPower=0;
+let stream=null, landmarker=null, running=false, facing="user", raf=0, lastVideoTime=-1, lastDetectTs=0, soundMuted=false, lastSeen={rain:0,disco:0}, particles=[], drops=[], bolt=null, boltAt=0, discoPower=0;
 const TIPS=[4,8,12,16,20], PIPS=[2,6,10,14,18];
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const handSize=l=>dist(l[0],l[9])+1e-6;
@@ -78,9 +80,13 @@ if(bolt&&now-boltAt<.25){ctx.strokeStyle="#fff";ctx.lineWidth=4;ctx.shadowBlur=1
 function drawDisco(active,w,h,now){discoPower+=( (active?1:0)-discoPower)*.12;if(discoPower<.02)return;ctx.save();ctx.globalAlpha=.55*discoPower;for(let i=0;i<7;i++){let x=(i+.5)*w/7,angle=Math.sin(now*2+i)*.6;ctx.fillStyle=`hsl(${(now*100+i*48)%360} 100% 60%)`;ctx.beginPath();ctx.moveTo(x-5,0);ctx.lineTo(x+5,0);ctx.lineTo(x+Math.tan(angle)*h+65,h);ctx.lineTo(x+Math.tan(angle)*h-65,h);ctx.fill()}ctx.globalAlpha=.9*discoPower;ctx.lineWidth=2;for(let i=0;i<3;i++){ctx.strokeStyle=`hsl(${(now*150+i*90)%360} 100% 70%)`;ctx.beginPath();ctx.moveTo(i*w/2,0);ctx.lineTo(w/2+Math.sin(now*2+i)*w,h);ctx.stroke()}for(let i=0;i<20;i++){ctx.fillStyle="#fff";ctx.fillRect(Math.random()*w,Math.random()*h,2,2)}ctx.restore()}
 function setActive(a){for(const [k,el] of Object.entries(gestureEls))el.classList.toggle("active",!!a[k])}
 async function initModel(){if(landmarker)return;statusEl.textContent="Memuat model deteksi tangan…";const vision=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");const opts={baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",delegate:"GPU"},runningMode:"VIDEO",numHands:2,minHandDetectionConfidence:.5,minHandPresenceConfidence:.5,minTrackingConfidence:.5};try{landmarker=await HandLandmarker.createFromOptions(vision,opts)}catch{opts.baseOptions.delegate="CPU";landmarker=await HandLandmarker.createFromOptions(vision,opts)}}
-async function startCamera(){try{startBtn.disabled=true;statusEl.classList.remove("error");await initModel();statusEl.textContent="Membuka kamera…";stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}}});video.srcObject=stream;await video.play();running=true;stage.classList.toggle("mirror",facing==="user");placeholder.hidden=true;stopBtn.disabled=false;switchBtn.disabled=false;dot.classList.add("live");statusEl.textContent="Kamera aktif · arahkan tangan ke kamera";resize();loop()}catch(e){stopCamera();statusEl.textContent="Gagal: "+(e.message||e);statusEl.classList.add("error");}}
-function stopCamera(){running=false;cancelAnimationFrame(raf);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;lastVideoTime=-1;particles=[];drops=[];bolt=null;discoPower=0;ctx.clearRect(0,0,canvas.width,canvas.height);placeholder.hidden=false;dot.classList.remove("live");statusEl.classList.remove("error");statusEl.textContent="Kamera dimatikan";startBtn.disabled=false;stopBtn.disabled=true;switchBtn.disabled=true;setActive({})}
-async function switchCamera(){facing=facing==="user"?"environment":"user";stopCamera();await startCamera()}
+function updateMuteUI(){muteBtn.textContent=soundMuted?"🔇 Musik Mati":"🔊 Musik"}
+function unlockAudio(){if(soundMuted||!bgm.paused)return;bgm.muted=true;bgm.play().catch(()=>{})}
+function startMusic(restart=true){if(restart)bgm.currentTime=0;bgm.muted=soundMuted;if(!soundMuted)bgm.play().catch(()=>{})}
+function stopMusic(){bgm.pause();bgm.currentTime=0;bgm.muted=soundMuted}
+async function startCamera(keepAudio=false){try{startBtn.disabled=true;statusEl.classList.remove("error");if(!keepAudio)unlockAudio();await initModel();statusEl.textContent="Membuka kamera…";stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}}});video.srcObject=stream;await video.play();running=true;stage.classList.toggle("mirror",facing==="user");placeholder.hidden=true;stopBtn.disabled=false;switchBtn.disabled=false;dot.classList.add("live");statusEl.textContent="Kamera aktif · arahkan tangan ke kamera";startMusic(!keepAudio);resize();loop()}catch(e){stopCamera(false);statusEl.textContent="Gagal: "+(e.message||e);statusEl.classList.add("error");}}
+function stopCamera(keepAudio=false){running=false;cancelAnimationFrame(raf);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;lastVideoTime=-1;particles=[];drops=[];bolt=null;discoPower=0;ctx.clearRect(0,0,canvas.width,canvas.height);if(!keepAudio)stopMusic();placeholder.hidden=false;dot.classList.remove("live");statusEl.classList.remove("error");statusEl.textContent="Kamera dimatikan";startBtn.disabled=false;stopBtn.disabled=true;switchBtn.disabled=true;setActive({})}
+async function switchCamera(){facing=facing==="user"?"environment":"user";stopCamera(true);await startCamera(true)}
 function loop(){if(!running)return;const w=canvas.clientWidth,h=canvas.clientHeight,now=performance.now()/1000;ctx.clearRect(0,0,w,h);let active={love:false,two:false,rain:false,disco:false},heartPts=[],bigPts=[];
 if(video.readyState>=2&&video.videoWidth>0&&video.currentTime!==lastVideoTime){lastVideoTime=video.currentTime;lastDetectTs=Math.max(lastDetectTs+1,Math.round(performance.now()));const result=landmarker.detectForVideo(video,lastDetectTs);const hands=(result.landmarks||[]);const normalized=hands.map(x=>x);const center=twoHeart(normalized);
 for(const l of hands){const up=fingersUp(l);if(center){active.two=true;heartPts.push({...center,n:4});bigPts.push(center)}else if(fingerHeart(l,up)){active.love=true;const p={x:(l[4].x+l[8].x)/2,y:(l[4].y+l[8].y)/2};heartPts.push({...p,n:2});bigPts.push(p)}else if(thumbDown(l,up))active.rain=true;else if(rock(up))active.disco=true}
@@ -90,7 +96,7 @@ const rainOn=active.rain||now-lastSeen.rain<.1,discoOn=active.disco||now-lastSee
 drawRain(rainOn,w,h,now);drawDisco(discoOn,w,h,now);drawHeartEffects(heartPts,w,h);
 for(const p of bigPts){const pt=mapPoint(p.x,p.y,w,h),pulse=1+.12*Math.sin(now*9);heart(pt.x,pt.y-55,32*pulse,"#d9b8ff")}
 setActive({...active,rain:rainOn,disco:discoOn});raf=requestAnimationFrame(loop)}
-startBtn.addEventListener("click",startCamera);stopBtn.addEventListener("click",stopCamera);switchBtn.addEventListener("click",switchCamera);
+startBtn.addEventListener("click",()=>startCamera(false));stopBtn.addEventListener("click",()=>stopCamera(false));switchBtn.addEventListener("click",switchCamera);muteBtn.addEventListener("click",()=>{soundMuted=!soundMuted;updateMuteUI();bgm.muted=soundMuted;if(running&&!soundMuted&&bgm.paused)bgm.play().catch(()=>{})});
 if(!navigator.mediaDevices?.getUserMedia){statusEl.textContent="Browser tidak mendukung akses kamera. Gunakan Chrome terbaru melalui HTTPS."}
 </script>
 </body>

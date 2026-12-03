@@ -1,8 +1,10 @@
 import os
 os.environ["OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS"] = "0"  # cegah layar hitam di MSMF
 
+import ctypes
 import math
 import random
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -20,6 +22,7 @@ HOLD_TIME = 0.10        # efek tetap aktif sebentar setelah gestur hilang
 WIN = "Hand Effects"
 
 MODEL_DIR = Path(__file__).resolve().parent / "models"
+BGM_FILE = Path(__file__).resolve().parent / "assets" / "bgm.mp3"
 HAND_MODEL_FILE = "hand_landmarker.task"
 HAND_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
@@ -532,6 +535,59 @@ def create_detectors():
     )
 
 
+class MusicPlayer:
+    """Pemutar MP3 latar berbasis Windows MCI saat kamera aktif."""
+
+    def __init__(self, path, alias="hand_effects_bgm"):
+        self.path = Path(path).resolve()
+        self.alias = alias
+        self.opened = False
+        self.muted = False
+        self._winmm = ctypes.windll.winmm if sys.platform == "win32" else None
+        self._buf = ctypes.create_unicode_buffer(256)
+
+    def _mci(self, cmd):
+        if self._winmm is None:
+            return -1
+        return self._winmm.mciSendStringW(cmd, self._buf, 255, 0)
+
+    def start(self):
+        if self._winmm is None or not self.path.is_file():
+            return
+        self.stop()
+        if self._mci(f'open "{self.path}" type mpegvideo alias {self.alias}') == 0:
+            self.opened = True
+            self.muted = False
+            self._mci(f"play {self.alias} repeat")
+
+    def pause(self):
+        if self.opened:
+            self._mci(f"pause {self.alias}")
+
+    def resume(self):
+        if self.opened and not self.muted:
+            self._mci(f"resume {self.alias}")
+
+    def toggle_mute(self):
+        if not self.opened:
+            return
+        self.muted = not self.muted
+        self._mci(f"{'pause' if self.muted else 'resume'} {self.alias}")
+
+    def stop(self):
+        if self.opened:
+            self._mci(f"stop {self.alias}")
+            self._mci(f"close {self.alias}")
+            self.opened = False
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *args):
+        self.stop()
+
+
 # ----------------------------------------------------------------- main ----
 def main():
     cap, cfg = select_camera()
@@ -554,7 +610,7 @@ def main():
     hands_ctx, selfie_ctx = create_detectors()
     cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
 
-    with hands_ctx as hands, selfie_ctx as selfie:
+    with hands_ctx as hands, selfie_ctx as selfie, MusicPlayer(BGM_FILE) as music:
         while True:
             ok, raw = cap.read()
             if not ok:
@@ -677,7 +733,7 @@ def main():
             cv2.putText(frame, "Jempol bawah=Hujan+Petir | Love=Spam love | Metal=Disko+Laser",
                         (10, int(h - 38 * S)), cv2.FONT_HERSHEY_SIMPLEX, 0.55 * S,
                         (255, 255, 255), max(1, round(1.5 * S)))
-            cv2.putText(frame, "f=layar penuh | +/-=ukuran | c=ganti kamera | q=keluar",
+            cv2.putText(frame, "f=layar penuh | +/-=ukuran | c=ganti kamera | m=musik | q=keluar",
                         (10, int(h - 14 * S)), cv2.FONT_HERSHEY_SIMPLEX, 0.45 * S,
                         (200, 200, 200), 1)
 
@@ -704,12 +760,16 @@ def main():
             elif key in (ord("-"), ord("_")):
                 display_width = max(640, display_width - 160)
                 need_resize = True
+            elif key == ord("m"):
+                music.toggle_mute()
             elif key == ord("c"):  # buka lagi menu pilih kamera
+                music.pause()
                 cap.release()
                 cap, new_cfg = select_camera(cfg)
                 if cap is None:
                     return
                 cfg = new_cfg
+                music.resume()
 
     cap.release()
     cv2.destroyAllWindows()
